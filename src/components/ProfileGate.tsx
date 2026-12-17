@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Plus, Trash2, Check, Sparkles } from 'lucide-react';
 import { Profile } from '../types/media';
+import { BrandLogo } from './BrandLogo';
 
 interface ProfileGateProps {
   profiles: Profile[];
@@ -60,16 +61,8 @@ export const ProfileGate: React.FC<ProfileGateProps> = ({
           'radial-gradient(circle at top, rgba(229, 9, 20, 0.16), transparent 45%), #0b0b0f',
       }}
     >
-      <div
-        className="font-display"
-        style={{
-          fontSize: '2.6rem',
-          color: '#e50914',
-          marginBottom: '8px',
-          letterSpacing: '0.08em',
-        }}
-      >
-        COREFLIX
+      <div style={{ marginBottom: '12px' }}>
+        <BrandLogo size="lg" />
       </div>
       <div
         style={{

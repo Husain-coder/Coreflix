@@ -1,12 +1,13 @@
-// Generates build/icon.png (256x256) and build/icon.ico (PNG-compressed ICO)
+// Generates build/icon.png (256x256) and build/icon.ico (multi-size PNG ICO)
 // with no external dependencies.
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
 
-const SIZE = 256;
-const CENTER = SIZE / 2;
+const REF_SIZE = 256;
+const REF_CENTER = REF_SIZE / 2;
 const SAMPLES = 4;
+const SQRT1_2 = Math.SQRT1_2;
 
 function clamp(v, min, max) {
   return v < min ? min : v > max ? max : v;
@@ -22,96 +23,114 @@ function smoothstep(edge0, edge1, x) {
 }
 
 // Signed distance to a centered rounded rectangle (negative inside)
-function sdRoundRect(px, py, halfSize, radius) {
-  const qx = Math.abs(px - CENTER) - (halfSize - radius);
-  const qy = Math.abs(py - CENTER) - (halfSize - radius);
+function sdRoundBox(dx, dy, halfSize, radius) {
+  const qx = Math.abs(dx) - (halfSize - radius);
+  const qy = Math.abs(dy) - (halfSize - radius);
   return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - radius;
 }
 
-// Signed distance to a round-capped C-shaped arc opening to the right
-function sdCoreArc(px, py, radius, halfStroke, openRad) {
-  const dx = px - CENTER;
-  const dy = py - CENTER;
-  const dist = Math.hypot(dx, dy);
-  const angle = Math.abs(Math.atan2(dy, dx));
-  if (angle >= openRad) {
-    return Math.abs(dist - radius) - halfStroke;
+// Signed distance to a precision architectural C-aperture ring (sharp chamfered cuts)
+function sdApertureArc(dx, dy, innerR, outerR, openRad, cornerRadius) {
+  const adjInner = innerR + cornerRadius;
+  const adjOuter = outerR - cornerRadius;
+  const midR = (adjInner + adjOuter) * 0.5;
+  const halfWidth = (adjOuter - adjInner) * 0.5;
+
+  const px = dx;
+  const py = Math.abs(dy);
+  const dist = Math.hypot(px, py);
+  const theta = Math.atan2(py, px);
+
+  if (theta >= openRad) {
+    const dRadial = Math.abs(dist - midR) - halfWidth;
+    const dCut = -dist * Math.sin(theta - openRad);
+    return Math.max(dRadial, dCut) - cornerRadius;
   }
-  const capX = CENTER + radius * Math.cos(openRad);
-  const capY = radius * Math.sin(openRad);
-  return Math.hypot(px - capX, Math.abs(py - CENTER) - capY) - halfStroke;
+
+  const ux = Math.cos(openRad);
+  const uy = Math.sin(openRad);
+  const proj = clamp(px * ux + py * uy, adjInner, adjOuter);
+  return Math.hypot(px - proj * ux, py - proj * uy) - cornerRadius;
 }
 
-function sampleColor(px, py) {
-  const tileDist = sdRoundRect(px, py, 114, 52);
+// Signed distance to a centered 45-degree diamond core with crisp filleted tips
+function sdDiamondCore(dx, dy, halfSize, cornerRadius) {
+  const rx = (dx + dy) * SQRT1_2;
+  const ry = (dy - dx) * SQRT1_2;
+  return sdRoundBox(rx, ry, halfSize, cornerRadius);
+}
+
+function sampleColor(px, py, size) {
+  const scale = REF_SIZE / size;
+  const x = px * scale;
+  const y = py * scale;
+  const dx = x - REF_CENTER;
+  const dy = y - REF_CENTER;
+
+  const tileDist = sdRoundBox(dx, dy, 116, 52);
   if (tileDist > 0) {
     return [0, 0, 0, 0];
   }
 
-  const nx = px / SIZE;
-  const ny = py / SIZE;
-  const dx = px - CENTER;
-  const dy = py - CENTER;
+  const nx = x / REF_SIZE;
+  const ny = y / REF_SIZE;
   const centerDist = Math.hypot(dx, dy);
 
-  // Deep obsidian background gradient (#191924 -> #0b0b10)
-  let r = lerp(25, 11, (nx * 0.4 + ny * 0.6));
-  let g = lerp(25, 11, (nx * 0.4 + ny * 0.6));
-  let b = lerp(36, 16, (nx * 0.4 + ny * 0.6));
+  // Deep obsidian surface (#151520 -> #09090e)
+  const bgT = clamp(nx * 0.35 + ny * 0.65, 0, 1);
+  let r = lerp(21, 9, bgT);
+  let g = lerp(21, 9, bgT);
+  let b = lerp(32, 14, bgT);
 
-  // Subtle top-left cool sheen
-  const sheen = Math.max(0, 1 - Math.hypot(px - 68, py - 52) / 170);
-  r += 18 * sheen;
-  g += 19 * sheen;
-  b += 26 * sheen;
+  // Subtle ambient crimson aura behind the aperture mark
+  const aura = Math.exp(-(centerDist * centerDist) / (2 * 64 * 64));
+  r += 34 * aura;
+  g += 3 * aura;
+  b += 7 * aura;
 
-  // Ambient crimson core glow on the tile surface
-  const coreGlow = Math.exp(-(centerDist * centerDist) / (2 * 56 * 56));
-  r += 54 * coreGlow;
-  g += 4 * coreGlow;
-  b += 8 * coreGlow;
-
-  // Subtle crisp inner edge rim
+  // Crisp hairline inner border
   if (tileDist > -2.5) {
     const rim = smoothstep(-2.5, -0.5, tileDist);
-    const topLight = clamp(1.1 - ny * 0.9, 0.25, 1);
-    r = lerp(r, 255 * topLight * 0.22 + 30, rim * 0.55);
-    g = lerp(g, 255 * topLight * 0.22 + 30, rim * 0.55);
-    b = lerp(b, 255 * topLight * 0.26 + 38, rim * 0.55);
+    const topBias = clamp(1.05 - ny * 0.85, 0.25, 1);
+    r = lerp(r, 255 * 0.18 * topBias + 22, rim * 0.7);
+    g = lerp(g, 255 * 0.18 * topBias + 22, rim * 0.7);
+    b = lerp(b, 255 * 0.22 * topBias + 28, rim * 0.7);
   }
 
-  // Crimson "C" arc mark (#ff2e39 -> #bf0610)
-  const arcDist = sdCoreArc(px, py, 56, 13.5, (40 * Math.PI) / 180);
+  // Precision crimson C-aperture ring
+  const openRad = (42 * Math.PI) / 180;
+  const arcDist = sdApertureArc(dx, dy, 46, 76, openRad, 2.2);
   if (arcDist <= 0) {
-    const gradT = clamp((nx * 0.45 + ny * 0.55 - 0.18) / 0.65, 0, 1);
-    let ar = lerp(255, 194, gradT);
-    let ag = lerp(44, 6, gradT);
-    let ab = lerp(55, 18, gradT);
+    const gradT = clamp((nx * 0.4 + ny * 0.6 - 0.18) / 0.64, 0, 1);
+    let ar = lerp(255, 196, gradT);
+    let ag = lerp(36, 6, gradT);
+    let ab = lerp(48, 17, gradT);
 
-    // Subtle specular highlight along top edge of the arc
-    const edgeShade = smoothstep(-6, 0, arcDist);
-    const topBias = clamp(0.65 - (dy / 70) * 0.65, 0, 1);
-    ar = Math.min(255, ar + 26 * topBias * (1 - edgeShade * 0.5));
-    ag = Math.min(255, ag + 16 * topBias * (1 - edgeShade * 0.5));
-    ab = Math.min(255, ab + 16 * topBias * (1 - edgeShade * 0.5));
+    // Subtle crisp top-left sheen across the bevel
+    const topEdge = smoothstep(-4, 0, arcDist) * clamp(0.6 - dy / 90, 0, 1);
+    ar = Math.min(255, ar + 16 * topEdge);
+    ag = Math.min(255, ag + 10 * topEdge);
+    ab = Math.min(255, ab + 12 * topEdge);
 
     return [ar, ag, ab, 255];
   }
 
-  // Centered luminous Core orb
-  const coreRadius = 17.5;
-  if (centerDist <= coreRadius) {
-    const orbShade = clamp(Math.hypot(px - (CENTER - 5), py - (CENTER - 5)) / (coreRadius * 1.45), 0, 1);
-    const cr = lerp(255, 232, orbShade);
-    const cg = lerp(255, 224, orbShade);
-    const cb = lerp(255, 230, orbShade);
-    return [cr, cg, cb, 255];
+  // Crisp white faceted diamond core
+  const coreDist = sdDiamondCore(dx, dy, 18.5, 2.5);
+  if (coreDist <= 0) {
+    const coreT = clamp((dy + 24) / 48, 0, 1);
+    return [
+      lerp(255, 236, coreT),
+      lerp(255, 236, coreT),
+      lerp(255, 244, coreT),
+      255,
+    ];
   }
 
   return [clamp(r, 0, 255), clamp(g, 0, 255), clamp(b, 0, 255), 255];
 }
 
-function renderPixel(x, y) {
+function renderPixel(x, y, size) {
   let accR = 0;
   let accG = 0;
   let accB = 0;
@@ -122,7 +141,7 @@ function renderPixel(x, y) {
     for (let sx = 0; sx < SAMPLES; sx++) {
       const px = x + (sx + 0.5) / SAMPLES;
       const py = y + (sy + 0.5) / SAMPLES;
-      const [r, g, b, a] = sampleColor(px, py);
+      const [r, g, b, a] = sampleColor(px, py, size);
       const alpha = a / 255;
       accR += r * alpha;
       accG += g * alpha;
@@ -172,13 +191,13 @@ function chunk(type, data) {
   return Buffer.concat([len, typeBuf, data, crcBuf]);
 }
 
-function buildPng() {
-  const raw = Buffer.alloc((SIZE * 4 + 1) * SIZE);
-  for (let y = 0; y < SIZE; y++) {
-    const rowStart = y * (SIZE * 4 + 1);
+function buildPng(size) {
+  const raw = Buffer.alloc((size * 4 + 1) * size);
+  for (let y = 0; y < size; y++) {
+    const rowStart = y * (size * 4 + 1);
     raw[rowStart] = 0; // filter: none
-    for (let x = 0; x < SIZE; x++) {
-      const [r, g, b, a] = renderPixel(x, y);
+    for (let x = 0; x < size; x++) {
+      const [r, g, b, a] = renderPixel(x, y, size);
       const idx = rowStart + 1 + x * 4;
       raw[idx] = r;
       raw[idx + 1] = g;
@@ -188,8 +207,8 @@ function buildPng() {
   }
 
   const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(SIZE, 0);
-  ihdr.writeUInt32BE(SIZE, 4);
+  ihdr.writeUInt32BE(size, 0);
+  ihdr.writeUInt32BE(size, 4);
   ihdr[8] = 8; // bit depth
   ihdr[9] = 6; // RGBA
   ihdr[10] = 0;
@@ -204,28 +223,44 @@ function buildPng() {
   ]);
 }
 
-function buildIco(png) {
+function buildIco(entries) {
   const header = Buffer.alloc(6);
   header.writeUInt16LE(0, 0); // reserved
   header.writeUInt16LE(1, 2); // type: icon
-  header.writeUInt16LE(1, 4); // image count
+  header.writeUInt16LE(entries.length, 4);
 
-  const entry = Buffer.alloc(16);
-  entry[0] = 0; // width 256
-  entry[1] = 0; // height 256
-  entry[2] = 0; // palette
-  entry[3] = 0; // reserved
-  entry.writeUInt16LE(1, 4); // planes
-  entry.writeUInt16LE(32, 6); // bpp
-  entry.writeUInt32LE(png.length, 8);
-  entry.writeUInt32LE(22, 12); // offset (6 + 16)
+  let offset = 6 + entries.length * 16;
+  const dir = [];
+  const payloads = [];
 
-  return Buffer.concat([header, entry, png]);
+  for (const { size, png } of entries) {
+    const entry = Buffer.alloc(16);
+    entry[0] = size >= 256 ? 0 : size;
+    entry[1] = size >= 256 ? 0 : size;
+    entry[2] = 0; // palette
+    entry[3] = 0; // reserved
+    entry.writeUInt16LE(1, 4); // planes
+    entry.writeUInt16LE(32, 6); // bpp
+    entry.writeUInt32LE(png.length, 8);
+    entry.writeUInt32LE(offset, 12);
+    offset += png.length;
+    dir.push(entry);
+    payloads.push(png);
+  }
+
+  return Buffer.concat([header, ...dir, ...payloads]);
 }
 
 const outDir = path.join(__dirname, '..', 'build');
 fs.mkdirSync(outDir, { recursive: true });
-const png = buildPng();
-fs.writeFileSync(path.join(outDir, 'icon.png'), png);
-fs.writeFileSync(path.join(outDir, 'icon.ico'), buildIco(png));
-console.log(`Generated build/icon.png (${png.length} bytes) and build/icon.ico`);
+
+const icoSizes = [16, 32, 48, 64, 256];
+const entries = icoSizes.map((size) => ({ size, png: buildPng(size) }));
+const mainPng = entries[entries.length - 1].png;
+const ico = buildIco(entries);
+
+fs.writeFileSync(path.join(outDir, 'icon.png'), mainPng);
+fs.writeFileSync(path.join(outDir, 'icon.ico'), ico);
+console.log(
+  `Generated build/icon.png (${mainPng.length} bytes) and build/icon.ico (${ico.length} bytes, ${icoSizes.join('/')}px)`,
+);

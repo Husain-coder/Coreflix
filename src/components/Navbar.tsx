@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Search, Plus, X, ChevronDown } from 'lucide-react';
 import { Profile } from '../types/media';
+import { BrandLogo } from './BrandLogo';
 
 export type NavTab = 'home' | 'movies' | 'anime' | 'mylist';
 
@@ -68,6 +69,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             onTabChange('home');
             onSearchChange('');
           }}
+          aria-label="CoreFlix Home"
           style={{
             background: 'none',
             border: 'none',
@@ -77,16 +79,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             gap: '8px',
           }}
         >
-          <span
-            className="font-display"
-            style={{
-              fontSize: '1.9rem',
-              color: '#e50914',
-              lineHeight: 1,
-            }}
-          >
-            COREFLIX
-          </span>
+          <BrandLogo size="sm" />
           <span
             style={{
               fontSize: '0.64rem',
