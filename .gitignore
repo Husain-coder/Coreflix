@@ -1,0 +1,27 @@
+﻿# Dependencies
+node_modules/
+
+# Build output
+dist/
+release/
+dist-ssr/
+*.tsbuildinfo
+
+# Caches and logs
+.vite/
+.cache/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Test output
+coverage/
+test-results/
+playwright-report/
+
+# Editor / OS junk
+.DS_Store
+Thumbs.db
+.idea/
+.vscode-test/

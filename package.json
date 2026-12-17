@@ -1,0 +1,61 @@
+{
+  "name": "coreflix",
+  "private": true,
+  "version": "1.0.0",
+  "description": "CoreFlix — Free Movies & Anime Streaming desktop app",
+  "author": "CoreFlix",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "icon": "node scripts/make-icon.cjs",
+    "start": "npm run build && electron .",
+    "smoke": "electron . --smoke-test",
+    "dist": "npm run icon && npm run build && electron-builder --win portable"
+  },
+  "dependencies": {
+    "hls.js": "^1.5.17",
+    "lucide-react": "^0.469.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^44.10.2",
+    "electron-builder": "^26.18.0",
+    "typescript": "~5.7.2",
+    "vite": "^6.0.7"
+  },
+  "build": {
+    "appId": "com.coreflix.desktop",
+    "productName": "CoreFlix",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json",
+      "!node_modules/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "portable": {
+      "artifactName": "CoreFlix.exe"
+    }
+  }
+}
