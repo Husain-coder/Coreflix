@@ -5,6 +5,143 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 
 const SIZE = 256;
+const CENTER = SIZE / 2;
+const SAMPLES = 4;
+
+function clamp(v, min, max) {
+  return v < min ? min : v > max ? max : v;
+}
+
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function smoothstep(edge0, edge1, x) {
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+// Signed distance to a centered rounded rectangle (negative inside)
+function sdRoundRect(px, py, halfSize, radius) {
+  const qx = Math.abs(px - CENTER) - (halfSize - radius);
+  const qy = Math.abs(py - CENTER) - (halfSize - radius);
+  return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - radius;
+}
+
+// Signed distance to a round-capped C-shaped arc opening to the right
+function sdCoreArc(px, py, radius, halfStroke, openRad) {
+  const dx = px - CENTER;
+  const dy = py - CENTER;
+  const dist = Math.hypot(dx, dy);
+  const angle = Math.abs(Math.atan2(dy, dx));
+  if (angle >= openRad) {
+    return Math.abs(dist - radius) - halfStroke;
+  }
+  const capX = CENTER + radius * Math.cos(openRad);
+  const capY = radius * Math.sin(openRad);
+  return Math.hypot(px - capX, Math.abs(py - CENTER) - capY) - halfStroke;
+}
+
+function sampleColor(px, py) {
+  const tileDist = sdRoundRect(px, py, 114, 52);
+  if (tileDist > 0) {
+    return [0, 0, 0, 0];
+  }
+
+  const nx = px / SIZE;
+  const ny = py / SIZE;
+  const dx = px - CENTER;
+  const dy = py - CENTER;
+  const centerDist = Math.hypot(dx, dy);
+
+  // Deep obsidian background gradient (#191924 -> #0b0b10)
+  let r = lerp(25, 11, (nx * 0.4 + ny * 0.6));
+  let g = lerp(25, 11, (nx * 0.4 + ny * 0.6));
+  let b = lerp(36, 16, (nx * 0.4 + ny * 0.6));
+
+  // Subtle top-left cool sheen
+  const sheen = Math.max(0, 1 - Math.hypot(px - 68, py - 52) / 170);
+  r += 18 * sheen;
+  g += 19 * sheen;
+  b += 26 * sheen;
+
+  // Ambient crimson core glow on the tile surface
+  const coreGlow = Math.exp(-(centerDist * centerDist) / (2 * 56 * 56));
+  r += 54 * coreGlow;
+  g += 4 * coreGlow;
+  b += 8 * coreGlow;
+
+  // Subtle crisp inner edge rim
+  if (tileDist > -2.5) {
+    const rim = smoothstep(-2.5, -0.5, tileDist);
+    const topLight = clamp(1.1 - ny * 0.9, 0.25, 1);
+    r = lerp(r, 255 * topLight * 0.22 + 30, rim * 0.55);
+    g = lerp(g, 255 * topLight * 0.22 + 30, rim * 0.55);
+    b = lerp(b, 255 * topLight * 0.26 + 38, rim * 0.55);
+  }
+
+  // Crimson "C" arc mark (#ff2e39 -> #bf0610)
+  const arcDist = sdCoreArc(px, py, 56, 13.5, (40 * Math.PI) / 180);
+  if (arcDist <= 0) {
+    const gradT = clamp((nx * 0.45 + ny * 0.55 - 0.18) / 0.65, 0, 1);
+    let ar = lerp(255, 194, gradT);
+    let ag = lerp(44, 6, gradT);
+    let ab = lerp(55, 18, gradT);
+
+    // Subtle specular highlight along top edge of the arc
+    const edgeShade = smoothstep(-6, 0, arcDist);
+    const topBias = clamp(0.65 - (dy / 70) * 0.65, 0, 1);
+    ar = Math.min(255, ar + 26 * topBias * (1 - edgeShade * 0.5));
+    ag = Math.min(255, ag + 16 * topBias * (1 - edgeShade * 0.5));
+    ab = Math.min(255, ab + 16 * topBias * (1 - edgeShade * 0.5));
+
+    return [ar, ag, ab, 255];
+  }
+
+  // Centered luminous Core orb
+  const coreRadius = 17.5;
+  if (centerDist <= coreRadius) {
+    const orbShade = clamp(Math.hypot(px - (CENTER - 5), py - (CENTER - 5)) / (coreRadius * 1.45), 0, 1);
+    const cr = lerp(255, 232, orbShade);
+    const cg = lerp(255, 224, orbShade);
+    const cb = lerp(255, 230, orbShade);
+    return [cr, cg, cb, 255];
+  }
+
+  return [clamp(r, 0, 255), clamp(g, 0, 255), clamp(b, 0, 255), 255];
+}
+
+function renderPixel(x, y) {
+  let accR = 0;
+  let accG = 0;
+  let accB = 0;
+  let accA = 0;
+  const total = SAMPLES * SAMPLES;
+
+  for (let sy = 0; sy < SAMPLES; sy++) {
+    for (let sx = 0; sx < SAMPLES; sx++) {
+      const px = x + (sx + 0.5) / SAMPLES;
+      const py = y + (sy + 0.5) / SAMPLES;
+      const [r, g, b, a] = sampleColor(px, py);
+      const alpha = a / 255;
+      accR += r * alpha;
+      accG += g * alpha;
+      accB += b * alpha;
+      accA += alpha;
+    }
+  }
+
+  if (accA === 0) {
+    return [0, 0, 0, 0];
+  }
+
+  return [
+    Math.round(clamp(accR / accA, 0, 255)),
+    Math.round(clamp(accG / accA, 0, 255)),
+    Math.round(clamp(accB / accA, 0, 255)),
+    Math.round(clamp((accA / total) * 255, 0, 255)),
+  ];
+}
 
 function crc32(buf) {
   let c;
@@ -33,56 +170,6 @@ function chunk(type, data) {
   const crcBuf = Buffer.alloc(4);
   crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
   return Buffer.concat([len, typeBuf, data, crcBuf]);
-}
-
-function insideRoundRect(x, y, left, top, right, bottom, radius) {
-  const cx = Math.min(Math.max(x, left + radius), right - radius);
-  const cy = Math.min(Math.max(y, top + radius), bottom - radius);
-  const dx = x - cx;
-  const dy = y - cy;
-  return dx * dx + dy * dy <= radius * radius;
-}
-
-// Signed distance to a triangle (for anti-aliased play glyph)
-function sign(px, py, ax, ay, bx, by) {
-  return (px - bx) * (ay - by) - (ax - bx) * (py - by);
-}
-function insideTriangle(px, py, ax, ay, bx, by, cx, cy) {
-  const d1 = sign(px, py, ax, ay, bx, by);
-  const d2 = sign(px, py, bx, by, cx, cy);
-  const d3 = sign(px, py, cx, cy, ax, ay);
-  const hasNeg = d1 < 0 || d2 < 0 || d3 < 0;
-  const hasPos = d1 > 0 || d2 > 0 || d3 > 0;
-  return !(hasNeg && hasPos);
-}
-
-function renderPixel(x, y) {
-  // Background: transparent outside the rounded red tile
-  const pad = 14;
-  if (!insideRoundRect(x + 0.5, y + 0.5, pad, pad, SIZE - pad, SIZE - pad, 46)) {
-    return [0, 0, 0, 0];
-  }
-
-  // Vertical red gradient (#f6121d -> #b00710)
-  const t = y / SIZE;
-  let r = Math.round(246 - 80 * t);
-  let g = Math.round(18 - 8 * t);
-  let b = Math.round(29 - 10 * t);
-
-  // Subtle top-left highlight
-  const highlight = Math.max(0, 1 - Math.hypot(x - 70, y - 48) / 150);
-  r = Math.min(255, Math.round(r + 26 * highlight));
-  g = Math.min(255, Math.round(g + 14 * highlight));
-
-  // White play triangle
-  const ax = 100, ay = 76;
-  const bx = 100, by = 180;
-  const cx = 182, cy = 128;
-  if (insideTriangle(x + 0.5, y + 0.5, ax, ay, bx, by, cx, cy)) {
-    return [255, 255, 255, 255];
-  }
-
-  return [r, g, b, 255];
 }
 
 function buildPng() {
